@@ -4,6 +4,7 @@
 
 Download [NetanyahuCraft.exe](https://github.com/alexx2k/NetanyahuCraft/releases/latest/download/NetanyahuCraft.exe) once and keep it in a writable folder. The title bar should say NetanyahuCraft Updater 1.1.0 or later. Older copies cannot upgrade themselves. On launch the updater checks GitHub, verifies a newer EXE against the published SHA-256 checksum and version, replaces itself and reopens. If offline, you can still use an extracted offline ZIP. Keep Minecraft and Prism closed while applying files. Only use a package from a trusted source, since mods and scripts run on your PC.
 
+* Updater 1.1.1 adds NetanyahuCraft (play.alexbalsillie.com) to Multiplayer on setup or the first confirmed pack check. It backs up an existing list before adding the entry. If you remove it later, it stays removed.
 * For a first install, choose **Install Prism Launcher** if necessary. This uses WinGet. If unavailable, use https://prismlauncher.org/download/windows/. Start Prism once, complete setup and Microsoft sign-in, then close it. Install the pack and reopen Prism. Select Java 17 if prompted.
 * For an existing installation, check the displayed folder. Browse to the instance containing mmc-pack.json for renamed or portable instances. The updater requires Minecraft 1.20.1 and Forge 47.4.32. Use a separate instance if yours differs.
 * Choose **Yes** for the local package or **No** for the latest public GitHub release. The standalone EXE goes straight to GitHub. A local package can downgrade a newer installation.

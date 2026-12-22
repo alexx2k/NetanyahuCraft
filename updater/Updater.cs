@@ -13,7 +13,115 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+
+// Minecraft Java 1.20.1 stores servers as a list of compounds in uncompressed NBT.
+// Keep existing entries byte-for-byte, including icons and mod-specific tags.
+internal sealed class ServerList {
+    internal const string Address="play.alexbalsillie.com";
+    readonly byte[] bytes;
+    int pos;
+    ServerList(byte[] data) { bytes=data; }
+    int Take(int n) {
+        if(n<0 || n>bytes.Length-pos) throw new InvalidDataException("Invalid servers.dat");
+        pos+=n;
+        return pos-n;
+    }
+    int Next() { return bytes[Take(1)]; }
+    int Count() {
+        int n=(Next()<<24)|(Next()<<16)|(Next()<<8)|Next();
+        if(n<0 || n>bytes.Length-pos) throw new InvalidDataException();
+        return n;
+    }
+    string Text() {
+        int size=(Next()<<8)|Next();
+        return Encoding.UTF8.GetString(bytes,Take(size),size);
+    }
+    void Skip(int tag,int depth) {
+        if(depth>64) throw new InvalidDataException();
+        switch(tag) {
+            case 1: Take(1); break;
+            case 2: Take(2); break;
+            case 3: case 5: Take(4); break;
+            case 4: case 6: Take(8); break;
+            case 7: case 11: case 12:
+                int width=tag==7?1:tag==11?4:8;
+                int length=Count();
+                if(length>(bytes.Length-pos)/width) throw new InvalidDataException();
+                Take(length*width); break;
+            case 8: Text(); break;
+            case 9:
+                int type=Next(), count=Count();
+                for(int i=0;i<count;i++) Skip(type,depth+1);
+                break;
+            case 10:
+                int child;
+                while((child=Next())!=0) { Text(); Skip(child,depth+1); }
+                break;
+            default: throw new InvalidDataException();
+        }
+    }
+    static void WriteText(BinaryWriter w,string s) {
+        byte[] data=Encoding.UTF8.GetBytes(s);
+        w.Write((byte)(data.Length>>8)); w.Write((byte)data.Length); w.Write(data);
+    }
+    internal static byte[] Add(byte[] data) {
+        return new ServerList(data??new byte[]{10,0,0,0}).Merge();
+    }
+    byte[] Merge() {
+        if(Next()!=10) throw new InvalidDataException();
+        Text();
+        int tag, start=-1, end=-1, count=0, hidden=-1;
+        bool visible=false;
+        while((tag=Next())!=0) {
+            if(Text()!="servers") { Skip(tag,0); continue; }
+            if(tag!=9 || start>=0) throw new InvalidDataException();
+            start=pos;
+            int element=Next();
+            count=Count();
+            if(element!=10 && !(element==0 && count==0)) throw new InvalidDataException();
+            for(int i=0;i<count;i++) {
+                string ip="";
+                int flag=-1, field;
+                while((field=Next())!=0) {
+                    string name=Text();
+                    if(field==8 && name=="ip") ip=Text().Trim();
+                    else if(field==1 && name=="hidden") flag=Take(1);
+                    else Skip(field,0);
+                }
+                if(String.Equals(ip,Address,StringComparison.OrdinalIgnoreCase) ||
+                   String.Equals(ip,Address+":25565",StringComparison.OrdinalIgnoreCase)) {
+                    if(flag<0 || bytes[flag]==0) visible=true;
+                    else hidden=flag;
+                }
+            }
+            end=pos;
+        }
+        if(pos!=bytes.Length) throw new InvalidDataException();
+        if(visible) return null;
+        if(hidden>=0) {
+            var copy=(byte[])bytes.Clone();
+            copy[hidden]=0;
+            return copy;
+        }
+        using(var stream=new MemoryStream())
+        using(var w=new BinaryWriter(stream)) {
+            if(start<0) {
+                w.Write(bytes,0,pos-1);
+                w.Write((byte)9); WriteText(w,"servers");
+                end=pos-1;
+            } else w.Write(bytes,0,start);
+            w.Write((byte)10);
+            w.Write(IPAddress.HostToNetworkOrder(count+1));
+            if(start>=0) w.Write(bytes,start+5,end-start-5);
+            w.Write((byte)8); WriteText(w,"name"); WriteText(w,"NetanyahuCraft");
+            w.Write((byte)8); WriteText(w,"ip"); WriteText(w,Address);
+            w.Write((byte)0);
+            w.Write(bytes,end,bytes.Length-end);
+            return stream.ToArray();
+        }
+    }
+}
 
 internal static class SelfUpdate {
     internal static readonly Version Current = typeof(SelfUpdate).Assembly.GetName().Version;
@@ -97,6 +205,7 @@ public class Profile {
 public class Sync {
     internal const string Releases = "https://github.com/alexx2k/NetanyahuCraft/releases/";
     const string State = ".netanyahucraft.json";
+    const string ServerSetup = ".netanyahucraft-server";
     static readonly StringComparer CI = StringComparer.OrdinalIgnoreCase;
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     public Action<string> Report = delegate {};
@@ -179,11 +288,26 @@ public class Sync {
                     .Select(f=>"mods/"+Path.GetFileName(f)).Where(f=>!current.ContainsKey(f)&&!remove.Contains(f,CI)).ToArray();
                 if (extra.Length>0) remove.AddRange(Extras(extra));
             }
-            if (changes.Count==0 && remove.Count==0 && File.Exists(state) &&
-                File.ReadAllText(state)==File.ReadAllText(manifest)) return "Already up to date ("+pack.Version+").";
+            bool setup=!File.Exists(Safe(root,ServerSetup));
+            byte[] servers=null;
+            string serverPath=Safe(game,"servers.dat");
+            string before=null;
+            string warning="";
+            if(setup) {
+                try {
+                    before=Digest(serverPath);
+                    servers=ServerList.Add(before==null?null:File.ReadAllBytes(serverPath));
+                } catch(InvalidDataException) {
+                    setup=false;
+                    warning=" Could not read servers.dat. Left it unchanged.";
+                }
+            }
+            if (!setup && changes.Count==0 && remove.Count==0 && File.Exists(state) &&
+                File.ReadAllText(state)==File.ReadAllText(manifest)) return "Already up to date ("+pack.Version+")."+warning;
             string summary = String.Format("{0} {1}\n{2}\n\n{3} files to install or replace ({4:N1} MB)\n{5} files to move to backup\n\nClose Minecraft and Prism before continuing.",
                 fresh?"Install":"Update",pack.Version,root,changes.Count,changes.Sum(e=>e.Size)/1048576.0,remove.Count);
-            if (!Confirm(summary)) return "Cancelled. No changes made.";
+            if(servers!=null) summary+="\n\nAdd NetanyahuCraft ("+ServerList.Address+") to Multiplayer.";
+            if (!Confirm(summary+warning)) return "Cancelled. No changes made.";
             var bundled=changes.Where(e=>pack.SettingsHash!=null && !e.Path.StartsWith("mods/",StringComparison.OrdinalIgnoreCase)).ToList();
             if (bundled.Count>0) {
                 Report("Downloading configs and scripts...");
@@ -211,6 +335,17 @@ public class Sync {
                 Fetch("download/"+pack.Version,e.Hash+".bin",target);
                 if (new FileInfo(target).Length!=e.Size || Digest(target)!=e.Hash) throw new IOException("Failed verification: "+e.Path);
             }
+            var extraFiles=new List<string>();
+            if(setup) {
+                if(servers!=null) {
+                    if(Digest(serverPath)!=before) throw new IOException("Server list changed. Close Minecraft and try again.");
+                    Directory.CreateDirectory(Path.Combine(temp,gameName));
+                    File.WriteAllBytes(Path.Combine(temp,gameName,"servers.dat"),servers);
+                    extraFiles.Add(gameName+"/servers.dat");
+                }
+                File.WriteAllText(Path.Combine(temp,ServerSetup),ServerList.Address);
+                extraFiles.Add(ServerSetup);
+            }
             if (fresh) {
                 File.WriteAllText(Path.Combine(temp,"instance.cfg"),"InstanceType=OneSix\nname=NetanyahuCraft\n");
                 File.WriteAllText(Path.Combine(temp,"mmc-pack.json"),Json.Serialize(new {
@@ -223,7 +358,7 @@ public class Sync {
                 string backup = Path.Combine(Safe(root,"NetanyahuCraft-backups"),DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
                 var undo = new Stack<Action>();
                 try {
-                    foreach (string rel in remove.Concat(changes.Select(e=>e.Path)).Select(f=>gameName+"/"+f).Concat(new[]{State})) {
+                    foreach (string rel in remove.Concat(changes.Select(e=>e.Path)).Select(f=>gameName+"/"+f).Concat(extraFiles).Concat(new[]{State})) {
                         string target=Safe(root,rel), staged=Safe(temp,rel), prior=Safe(backup,rel);
                         if (File.Exists(target)) {
                             Directory.CreateDirectory(Path.GetDirectoryName(prior));
@@ -241,7 +376,7 @@ public class Sync {
                     throw;
                 }
             }
-            return "Ready! Open Prism and launch "+Path.GetFileName(root)+" ("+pack.Version+").";
+            return "Ready! Open Prism and launch "+Path.GetFileName(root)+" ("+pack.Version+")."+warning;
         } finally { if (Directory.Exists(temp)) Directory.Delete(temp,true); }
     }
 }
