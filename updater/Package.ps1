@@ -14,20 +14,37 @@ $dest = "$PSScriptRoot\out\$Version"
 if (Test-Path -LiteralPath $dest) { throw "Already packaged $Version. Choose another version." }
 $files = @(Get-ChildItem -LiteralPath "$game\mods" -File | Where-Object Extension -eq '.jar')
 if (!$files.Count) { throw 'No active client mods found' }
-foreach ($folder in 'kubejs','defaultconfigs','config\almostunified') {
+foreach ($folder in 'kubejs','defaultconfigs','config','scripts') {
   if (Test-Path -LiteralPath "$game\$folder") {
-    $files += Get-ChildItem -LiteralPath "$game\$folder" -Recurse -File | Where-Object Extension -in '.js','.json','.json5','.properties','.png','.snbt','.toml'
+    $files += Get-ChildItem -LiteralPath "$game\$folder" -Recurse -File | Where-Object {
+      $relative = $_.FullName.Substring($game.Length+1).Replace('\','/')
+      $_.Extension -in '.js','.zs','.json','.json5','.properties','.png','.snbt','.toml','.cfg','.ini','.local','.mcmeta','.txt' -and
+      $relative -notmatch '^config/(jei/world/|fzzy_config/keybinds\.toml$|jamlib/known_suspicious_jars\.txt$|embeddium-fingerprint\.json$|xaeropatreon\.txt$|NoChatReports/NCR-ServerPreferences\.json$|etf_warnings\.json$)' -and
+      $_.Name -ne 'README.txt'
+    }
   }
 }
+if (Test-Path -LiteralPath "$game\legends\ability-hud.json" -PathType Leaf) {
+  $files += Get-Item -LiteralPath "$game\legends\ability-hud.json"
+}
 New-Item -ItemType Directory -Path $dest | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$bundle = [IO.Compression.ZipFile]::Open("$dest\settings.zip",'Create')
+try {
 $entries = foreach ($file in $files) {
   $path = $file.FullName.Substring($game.Length+1).Replace('\','/')
   $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
   $asset = "$dest\$hash.bin"
-  if (!(Test-Path -LiteralPath $asset)) { Copy-Item -LiteralPath $file.FullName -Destination $asset }
+  if ($path.StartsWith('mods/')) {
+    if (!(Test-Path -LiteralPath $asset)) { Copy-Item -LiteralPath $file.FullName -Destination $asset }
+  } else {
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($bundle,$file.FullName,$path)
+  }
   [ordered]@{ Path=$path; Hash=$hash; Size=$file.Length }
 }
-@{ Version=$Version; Files=@($entries) } | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 "$dest\pack.json"
+} finally { $bundle.Dispose() }
+$bundleHash = (Get-FileHash -LiteralPath "$dest\settings.zip").Hash.ToLowerInvariant()
+@{ Version=$Version; SettingsHash=$bundleHash; Files=@($entries) } | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 "$dest\pack.json"
 Copy-Item -LiteralPath "$PSScriptRoot\bin\NetanyahuCraft.exe" -Destination $dest
 Write-Output "Prepared $($files.Count) files in $dest"
 if ($Draft) {

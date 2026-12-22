@@ -19,6 +19,17 @@ class Tests {
             sync.Run(instance);
             Check(pack.Files.All(e=>File.Exists(Path.Combine(game,e.Path))),"Fresh install, "+pack.Files.Length+" files");
             Check(sync.Run(instance).StartsWith("Already"),"Repeat scan");
+            if (args.Length>1) {
+                var prior=Path.Combine(scratch,"instances","Previous");
+                sync.Local=args[1];
+                sync.Run(prior);
+                string client=Path.Combine(prior,"minecraft","config","forge-client.toml");
+                File.WriteAllText(client,"personal");
+                sync.Local=args[0];
+                sync.Run(prior);
+                Check(pack.Files.All(e=>File.Exists(Path.Combine(prior,"minecraft",e.Path))) &&
+                    File.ReadAllText(client)=="personal","Upgrade previous pack and keep client preferences");
+            }
             File.Delete(Path.Combine(instance,".netanyahucraft.json"));
             string options=Path.Combine(game,"options.txt"), extra=Path.Combine(game,"mods","personal.jar");
             File.WriteAllText(options,"mine");
@@ -34,6 +45,15 @@ class Tests {
             sync.Local=data;
             string manifest=Path.Combine(data,"pack.json");
             File.WriteAllText(manifest,json.Serialize(pack));
+            if (pack.SettingsHash!=null) {
+                string setting=Path.Combine(game,pack.Files.First(e=>e.Path.StartsWith("config/ftbquests/")).Path);
+                File.Delete(setting);
+                File.WriteAllText(Path.Combine(data,"settings.zip"),"corrupt");
+                bool invalid=false;
+                try { sync.Run(instance); } catch(IOException e) { invalid=e.Message.Contains("settings.zip"); }
+                Check(invalid && !File.Exists(setting),"Reject corrupt settings bundle");
+                File.Copy(Path.Combine(args[0],"settings.zip"),Path.Combine(data,"settings.zip"),true);
+            }
             File.WriteAllText(Path.Combine(data,entry.Hash+".bin"),"corrupt");
             bool rejected=false;
             try { sync.Run(instance); } catch(IOException e) { rejected=e.Message.Contains("verification"); }

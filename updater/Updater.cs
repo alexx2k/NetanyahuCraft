@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Collections.Generic;
@@ -18,6 +19,7 @@ public class Entry {
 }
 public class Pack {
     public string Version;
+    public string SettingsHash;
     public Entry[] Files;
 }
 public class Profile {
@@ -56,7 +58,7 @@ public class Sync {
             !p.Files.Any(e=>e.Path.StartsWith("mods/"))) throw new IOException("Invalid pack");
         var map = new Dictionary<string,Entry>(CI);
         foreach (var e in p.Files) {
-            if (!Regex.IsMatch(e.Path,@"\A(mods/[^/]+\.jar|(kubejs|config/almostunified|defaultconfigs)/.+\.(js|json5?|properties|png|snbt|toml))\z",RegexOptions.IgnoreCase)
+            if (!Regex.IsMatch(e.Path,@"\A(mods/[^/]+\.jar|legends/ability-hud\.json|(kubejs|scripts|config|defaultconfigs)/.+\.(js|zs|json5?|properties|png|snbt|toml|cfg|ini|local|mcmeta|txt))\z",RegexOptions.IgnoreCase)
                 || !Regex.IsMatch(e.Hash,@"\A[a-f0-9]{64}\z") || e.Size<0) throw new IOException("Invalid entry: "+e.Path);
             Safe(game,e.Path);
             map.Add(e.Path,e);
@@ -94,7 +96,14 @@ public class Sync {
             var current = Index(pack,game);
             var old = File.Exists(state)?Index(Json.Deserialize<Pack>(File.ReadAllText(state)),game):new Dictionary<string,Entry>(CI);
             Report("Comparing installed files...");
-            var changes = current.Values.Where(e=>Digest(Safe(game,e.Path))!=e.Hash).ToList();
+            var changes = current.Values.Where(e=>{
+                string installed=Digest(Safe(game,e.Path));
+                if (installed==e.Hash) return false;
+                // Keep personal preferences once installed, even when mods rewrite them.
+                if (installed!=null && Regex.IsMatch(e.Path,@"^(legends/|config/(xaero/|embeddium-options\.json|.*[-_/]client[./_-]))",RegexOptions.IgnoreCase))
+                    return old.ContainsKey(e.Path) && installed==old[e.Path].Hash;
+                return true;
+            }).ToList();
             var remove = old.Values.Where(e=>!current.ContainsKey(e.Path) && Digest(Safe(game,e.Path))==e.Hash).Select(e=>e.Path).ToList();
             string mods = Safe(game,"mods");
             if (Directory.Exists(mods)) {
@@ -107,8 +116,27 @@ public class Sync {
             string summary = String.Format("{0} {1}\n{2}\n\n{3} files to install or replace ({4:N1} MB)\n{5} files to move to backup\n\nClose Minecraft and Prism before continuing.",
                 fresh?"Install":"Update",pack.Version,root,changes.Count,changes.Sum(e=>e.Size)/1048576.0,remove.Count);
             if (!Confirm(summary)) return "Cancelled. No changes made.";
-            int count=0;
-            foreach (var e in changes) {
+            var bundled=changes.Where(e=>pack.SettingsHash!=null && !e.Path.StartsWith("mods/",StringComparison.OrdinalIgnoreCase)).ToList();
+            if (bundled.Count>0) {
+                Report("Downloading configs and scripts...");
+                string zip=Path.Combine(temp,"settings.zip");
+                Fetch("download/"+pack.Version,"settings.zip",zip);
+                if (Digest(zip)!=pack.SettingsHash) throw new IOException("Failed verification: settings.zip");
+                using (var archive=new ZipArchive(File.OpenRead(zip),ZipArchiveMode.Read)) {
+                    foreach (var e in bundled) {
+                        var item=archive.GetEntry(e.Path);
+                        if (item==null || item.Length!=e.Size) throw new IOException("Missing or invalid setting: "+e.Path);
+                        string target=Safe(temp,gameName+"/"+e.Path);
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        using (var source=item.Open())
+                        using (var output=File.Create(target)) source.CopyTo(output);
+                        if (Digest(target)!=e.Hash) throw new IOException("Failed verification: "+e.Path);
+                    }
+                }
+                File.Delete(zip);
+            }
+            int count=bundled.Count;
+            foreach (var e in changes.Except(bundled)) {
                 Report(String.Format("{0}/{1}  {2}",++count,changes.Count,Path.GetFileName(e.Path)));
                 string target = Safe(temp,gameName+"/"+e.Path);
                 Directory.CreateDirectory(Path.GetDirectoryName(target));
