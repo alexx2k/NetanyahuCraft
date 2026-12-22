@@ -4,7 +4,7 @@ Minecraft 1.20.1 · Forge 47.4.32 · Prism Launcher · Windows
 
 **[Download the Windows updater](https://github.com/alexx2k/NetanyahuCraft/releases/latest/download/NetanyahuCraft.exe)**
 
-**Updating from v1.0.0?** Download the new EXE above once for support for shared configs and quests. Keep your existing instance.
+**One-time upgrade for existing players.** If the title bar does not show NetanyahuCraft Updater 1.1.0 or newer, replace your old EXE with the download above. Keep your existing instance. The updater checks for newer versions of itself on launch and reopens automatically after an upgrade. Keep it in a writable folder.
 
 1. Run NetanyahuCraft.exe. If you need Prism Launcher, use **Install Prism Launcher**, open Prism once and sign in.
 2. Close Minecraft and Prism. Check the instance folder. For an existing pack under a different name, browse to its folder containing `mmc-pack.json`.

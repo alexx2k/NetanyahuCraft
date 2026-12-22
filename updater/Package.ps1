@@ -45,7 +45,9 @@ $entries = foreach ($file in $files) {
 } finally { $bundle.Dispose() }
 $bundleHash = (Get-FileHash -LiteralPath "$dest\settings.zip").Hash.ToLowerInvariant()
 @{ Version=$Version; SettingsHash=$bundleHash; Files=@($entries) } | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 "$dest\pack.json"
-Copy-Item -LiteralPath "$PSScriptRoot\bin\NetanyahuCraft.exe" -Destination $dest
+Copy-Item -LiteralPath "$PSScriptRoot\bin\NetanyahuCraft.exe","$PSScriptRoot\bin\updater.json" -Destination $dest
+$info = Get-Content -Raw -LiteralPath "$dest\updater.json" | ConvertFrom-Json
+if ($info.Sha256 -ne (Get-FileHash -LiteralPath "$dest\NetanyahuCraft.exe").Hash) { throw 'Rebuild the updater before packaging.' }
 Write-Output "Prepared $($files.Count) files in $dest"
 if ($Draft) {
   gh release create $Version --repo alexx2k/NetanyahuCraft --draft --title "NetanyahuCraft $Version" --notes "Minecraft 1.20.1 / Forge 47.4.32"

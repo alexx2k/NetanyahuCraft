@@ -13,6 +13,74 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+
+internal static class SelfUpdate {
+    internal static readonly Version Current = typeof(SelfUpdate).Assembly.GetName().Version;
+    internal class Metadata {
+        public string Version {get;set;}
+        public string Sha256 {get;set;}
+    }
+    sealed class Client : WebClient {
+        protected override WebRequest GetWebRequest(Uri address) {
+            var request=base.GetWebRequest(address);
+            request.Timeout=12000;
+            request.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
+            return request;
+        }
+    }
+    internal static bool Check(Action<string> report) {
+        const string latest=Sync.Releases+"latest/download/";
+        using(var client=new Client()) {
+            client.Headers["User-Agent"]="NetanyahuCraft-Updater";
+            var info=new JavaScriptSerializer().Deserialize<Metadata>(client.DownloadString(latest+"updater.json").TrimStart('\uFEFF'));
+            return Install(info,Current,Application.ExecutablePath,stage=>{
+                report("Downloading updater "+info.Version+"...");
+                client.DownloadFile(latest+"NetanyahuCraft.exe",stage);
+            },(exe,id)=>{
+                using(var child=Process.Start(new ProcessStartInfo(exe,"--restarted "+id) {
+                    UseShellExecute=false, WorkingDirectory=Path.GetDirectoryName(exe)
+                })) {
+                    if(child==null) throw new IOException("Could not restart updater.");
+                }
+            });
+        }
+    }
+    internal static bool Install(Metadata info,Version current,string exe,Action<string> download,Action<string,string> restart) {
+        var version=Version.Parse(info.Version);
+        if(version<=current) return false;
+        if(!Regex.IsMatch(info.Sha256??"",@"\A[a-fA-F0-9]{64}\z")) throw new InvalidDataException("Invalid updater checksum.");
+        string id=Guid.NewGuid().ToString("N");
+        string stage=exe+"."+id+".tmp", previous=exe+"."+id+".old";
+        try {
+            download(stage);
+            if(!String.Equals(Sync.Digest(stage),info.Sha256,StringComparison.OrdinalIgnoreCase) ||
+               System.Reflection.AssemblyName.GetAssemblyName(stage).Version!=version)
+                throw new InvalidDataException("Updater verification failed.");
+            // Windows allows renaming a running image, but locks it against overwrites.
+            File.Move(exe,previous);
+            try {
+                File.Move(stage,exe);
+                restart(exe,id);
+            } catch {
+                if(!File.Exists(stage) && File.Exists(exe)) File.Move(exe,stage);
+                File.Move(previous,exe);
+                throw;
+            }
+            return true;
+        } finally { if(File.Exists(stage)) File.Delete(stage); }
+    }
+    internal static void Cleanup(string exe,string id) {
+        if(!Regex.IsMatch(id,@"\A[0-9a-f]{32}\z")) return;
+        for(int i=0;i<20;i++) {
+            try { File.Delete(exe+"."+id+".old"); return; }
+            catch(IOException) {}
+            catch(UnauthorizedAccessException) {}
+            System.Threading.Thread.Sleep(100);
+        }
+    }
+}
+
 public class Entry {
     public string Path, Hash;
     public long Size;
@@ -27,7 +95,7 @@ public class Profile {
     public Component[] components;
 }
 public class Sync {
-    const string Releases = "https://github.com/alexx2k/NetanyahuCraft/releases/";
+    internal const string Releases = "https://github.com/alexx2k/NetanyahuCraft/releases/";
     const string State = ".netanyahucraft.json";
     static readonly StringComparer CI = StringComparer.OrdinalIgnoreCase;
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -35,7 +103,7 @@ public class Sync {
     public Func<string,bool> Confirm;
     public Func<string[],string[]> Extras;
     public string Local;
-    static string Digest(string path) {
+    internal static string Digest(string path) {
         if (!File.Exists(path)) return null;
         using (var h = SHA256.Create())
         using (var stream = File.OpenRead(path))
@@ -184,9 +252,9 @@ class Window : Form {
     Label status = new Label {Left=24,Top=268,Width=564,Height=65,Text="Close Minecraft and Prism before updating.",AutoEllipsis=true};
     Button apply = new Button {Left=24,Top=203,Width=330,Height=46,Text="Check for updates",BackColor=Color.FromArgb(20,91,114),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
     bool busy;
-    Window() {
+    Window(bool restarted) {
         Font=new Font("Segoe UI",10);
-        Text="NetanyahuCraft";
+        Text="NetanyahuCraft Updater "+SelfUpdate.Current.ToString(3);
         ClientSize=new Size(612,340);
         StartPosition=FormStartPosition.CenterScreen;
         FormBorderStyle=FormBorderStyle.FixedDialog;
@@ -203,6 +271,22 @@ class Window : Form {
         });
         Action refresh=()=>apply.Text=Directory.Exists(path.Text)?"Check for updates":"Install NetanyahuCraft";
         refresh();
+        Shown+=async delegate {
+            if(restarted) {
+                status.Text="Now running version "+SelfUpdate.Current.ToString(3)+". Ready to check your pack.";
+                return;
+            }
+            busy=true; apply.Enabled=install.Enabled=browse.Enabled=false;
+            status.Text="Checking for a newer updater...";
+            bool restart=false;
+            try {
+                restart=await Task.Run(()=>SelfUpdate.Check(s=>BeginInvoke(new Action(()=>status.Text=s))));
+                status.Text="Close Minecraft and Prism before updating.";
+            } catch(Exception ex) {
+                status.Text="Self-update unavailable. You can still check the pack. "+ex.Message;
+            } finally { busy=false; apply.Enabled=install.Enabled=browse.Enabled=true; }
+            if(restart) Close();
+        };
         browse.Click+=delegate {
             using(var dlg=new FolderBrowserDialog {Description="Select an existing Prism instance or a Prism instances folder for a new installation.",SelectedPath=Instances}) {
                 if(dlg.ShowDialog()!=DialogResult.OK) return;
@@ -261,12 +345,16 @@ class Window : Form {
             return list.CheckedItems.Cast<string>().ToArray();
         }
     }
-    [STAThread] static void Main() {
+    [STAThread] static void Main(string[] args) {
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
         Application.EnableVisualStyles();
         using(var mutex=new System.Threading.Mutex(false,"Local\\NetanyahuCraftUpdater")) {
-            try { if(!mutex.WaitOne(0)) return; } catch(System.Threading.AbandonedMutexException) {}
-            Application.Run(new Window());
+            bool restarted=args.Length==2 && args[0]=="--restarted" && Regex.IsMatch(args[1],@"\A[0-9a-f]{32}\z");
+            try { if(!mutex.WaitOne(restarted?15000:0)) return; } catch(System.Threading.AbandonedMutexException) {}
+            try {
+                if(restarted) SelfUpdate.Cleanup(Application.ExecutablePath,args[1]);
+                Application.Run(new Window(restarted));
+            } finally { mutex.ReleaseMutex(); }
         }
     }
 }
